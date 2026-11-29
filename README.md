@@ -12,6 +12,7 @@ Compilador de pseudocódigo en español a **Python** y **JavaScript**, Proyecto 
 | Compilar y ejecutar | `F6` |
 | Detener ejecución | `Shift+F6` |
 | Gramática del lenguaje | `F1` |
+| Generar reporte y código en `.txt` | `Ctrl+Shift+E` |
 
 - **Izquierda:** editor de pseudocódigo (con números de línea y marcas de error).
 - **Derecha:** código generado (elija *Python* o *JavaScript* en "Compilar a") y la
@@ -127,16 +128,57 @@ expresión o una condición; el parser prueba lo primero y, si no resulta, retro
 
 Cada error indica la fase, la línea y la columna.
 
-## Línea de comandos
+### Cómo se reportan
+
+- **Todas las fases de análisis se ejecutan siempre**, aunque una anterior tenga
+  errores, para que una sola compilación muestre los errores léxicos, sintácticos y
+  semánticos juntos. El código solo se genera si no hay ningún error.
+- **Recuperación:** el léxico entrega como token un identificador, número o cadena
+  mal formado (además de reportarlo). El parser, ante un error, salta hasta la
+  siguiente instrucción (modo pánico) y sigue analizando.
+- **Sin errores en cascada:** si una línea ya tiene un error de una fase anterior, no
+  se reportan otros errores en esa línea. Tampoco se reporta como "no definida" una
+  variable que se asignaba en una instrucción descartada por un error sintáctico.
+
+### Reporte de errores (`_errores.txt`)
+
+Se genera con el botón **Generar .txt** de la interfaz o desde la línea de
+comandos. Siempre indica el resultado, aunque no haya errores:
+
+```
+REPORTE DE COMPILACIÓN - PseudoCompilador 95
+Archivo: programa_d.txt
+Fecha:   2026-11-29 10:49
+
+RESULTADO: COMPILACIÓN EXITOSA
+Total: 0 errores, 1 advertencia
+
+Fase                      Errores  Advertencias   Estado
+Análisis léxico                 0             0   Correcto
+Análisis sintáctico             0             0   Correcto
+Análisis semántico              0             1   Correcto
+Generación de código            -             -   Código generado (Python y JavaScript)
+
+ERRORES
+  (ninguno)
+
+ADVERTENCIAS
+  1. Advertencia semántica en línea 6: 'max' es un nombre reservado en Python; en el código generado se renombra a 'max_'
+```
+
+## Archivos de salida (.txt)
+
+Desde la interfaz: botón **Generar .txt** (o *Archivo → Generar reporte y código*),
+que pide la carpeta de destino. Desde la línea de comandos:
 
 ```bash
 python -m pseudocompiler examples/programa_c.txt -o salida
 ```
 
-Escribe en la carpeta indicada (por defecto, la del archivo de entrada)
-`programa_c_errores.txt` y, si no hay errores, `programa_c_python.txt` y
-`programa_c_javascript.txt`. Termina con código 0 si compiló, 1 si hay errores
-en el programa y 2 si no pudo leer la entrada.
+Ambos escriben `programa_c_errores.txt` y, si no hay errores,
+`programa_c_python.txt` y `programa_c_javascript.txt`. Sin `-o`, la línea de
+comandos los deja en la carpeta del archivo de entrada, y termina con código 0
+si compiló, 1 si hay errores en el programa y 2 si no pudo leer la entrada.
 
 ## Desarrollo
 

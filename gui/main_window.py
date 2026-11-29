@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from pseudocompiler import compilar
+from pseudocompiler.compiler import escribir_salidas
 from pseudocompiler import ast_nodes
 from pseudocompiler.parser import __doc__ as DOC_GRAMATICA
 
@@ -95,6 +96,7 @@ class VentanaPrincipal(QMainWindow):
         self.resize(1440, 920)
 
         self.archivo: Path | None = None
+        self.ejemplo: str | None = None   # ejemplo cargado, si no hay archivo
         self.resultado = None
         self.codigo_compilado = None
         self._pasos = []
@@ -128,6 +130,9 @@ class VentanaPrincipal(QMainWindow):
         self.a_guardar = accion("&Guardar", "Ctrl+S", self.guardar)
         self.a_guardar_como = accion("Guardar &como...", "Ctrl+Shift+S", self.guardar_como)
         self.a_guardar_salida = accion("Guardar código &generado...", "Ctrl+E", self.guardar_salida)
+        self.a_generar_archivos = accion(
+            "Generar &reporte y código (.txt)...", "Ctrl+Shift+E", self.generar_archivos,
+        )
         self.a_salir = accion("&Salir", "Alt+F4", self.close)
         self.a_compilar = accion("&Compilar", "F5", self.compilar)
         self.a_ejecutar = accion("&Ejecutar", "F6", self.ejecutar)
@@ -157,6 +162,7 @@ class VentanaPrincipal(QMainWindow):
             m.addAction(a)
         m.addSeparator()
         m.addAction(self.a_guardar_salida)
+        m.addAction(self.a_generar_archivos)
         m.addSeparator()
         m.addAction(self.a_salir)
         m = mb.addMenu("&Compilar")
@@ -206,6 +212,10 @@ class VentanaPrincipal(QMainWindow):
         tb.addWidget(self._boton("Abrir...", self.abrir, "Abrir pseudocódigo (Ctrl+O)"))
         tb.addWidget(self._boton("Guardar", self.guardar, "Guardar pseudocódigo (Ctrl+S)"))
         tb.addWidget(self._boton("Exportar", self.guardar_salida, "Guardar el código generado (Ctrl+E)"))
+        tb.addWidget(self._boton(
+            "Generar .txt", self.generar_archivos,
+            "Generar el reporte de errores y el código traducido en archivos .txt (Ctrl+Shift+E)",
+        ))
         b = self._boton("Ejemplos", lambda: None, "Cargar un programa de ejemplo")
         b.clicked.disconnect()
         b.clicked.connect(lambda: self.menu_ejemplos.exec(b.mapToGlobal(b.rect().bottomLeft())))
@@ -482,7 +492,7 @@ class VentanaPrincipal(QMainWindow):
         self.progreso.setValue(int((i + 1) * 100 / total))
         self.indicadores[fase.clave].set_estado(fase.estado)
         if fase.estado == "omitida":
-            self._dos("  OMITIDA: corrija los errores de la fase anterior para continuar.", "#777777")
+            self._dos("  OMITIDA: corrija los errores de análisis para generar el código.", "#777777")
             return
         if fase.estado == "ok":
             self._dos(f"  [OK] {fase.resumen}", "#55ff55")
@@ -511,10 +521,12 @@ class VentanaPrincipal(QMainWindow):
             self._dos(f"*** COMPILACIÓN EXITOSA{extra.upper()} ***", "#55ff55", negrita=True)
             self.lbl_estado.setText("Compilación exitosa")
         else:
-            fallida = next(f for f in r.fases if f.estado == "error")
+            fallidas = [f for f in r.fases if f.estado == "error"]
+            fallida = fallidas[0]
             n = len(r.errores)
+            detalle = ", ".join(f"{f.titulo.split()[-1].lower()}: {len(f.errores)}" for f in fallidas)
             self._dos(
-                f"*** COMPILACIÓN FALLIDA: {n} error{'es' if n != 1 else ''} en {fallida.titulo} ***",
+                f"*** COMPILACIÓN FALLIDA: {n} error{'es' if n != 1 else ''} ({detalle.upper()}) ***",
                 "#ff5555", negrita=True,
             )
             # mostrar el detalle de la fase que falló
@@ -717,6 +729,7 @@ class VentanaPrincipal(QMainWindow):
 
     def _cargar_texto(self, texto, archivo):
         self.archivo = archivo
+        self.ejemplo = None
         self.editor.setPlainText(texto)
         self.editor.document().setModified(False)
         self.resultado = None
@@ -749,6 +762,7 @@ class VentanaPrincipal(QMainWindow):
             return
         p = theme.recurso("examples", archivo)
         self._cargar_texto(p.read_text(encoding="utf-8"), None)
+        self.ejemplo = archivo
         self.v_editor.set_titulo(f"{archivo.upper()} - Editor de pseudocódigo (ejemplo)")
         self.lbl_estado.setText(f"Ejemplo cargado: {archivo}. Presione F5 para compilar.")
 
@@ -778,6 +792,35 @@ class VentanaPrincipal(QMainWindow):
         if ruta:
             Path(ruta).write_text(r.python if lenguaje == "python" else r.javascript, encoding="utf-8")
             self.lbl_estado.setText(f"Código guardado en {Path(ruta).name}")
+
+    def generar_archivos(self):
+        """Escribe el reporte de
+        errores y, si no hay errores, el código traducido en archivos .txt."""
+        if self.archivo is not None:
+            archivo, carpeta_inicial = self.archivo.name, str(self.archivo.parent)
+        else:
+            archivo, carpeta_inicial = self.ejemplo or "programa.txt", ""
+        carpeta = QFileDialog.getExistingDirectory(
+            self, "Carpeta donde guardar el reporte y el código", carpeta_inicial,
+        )
+        if not carpeta:
+            return
+        resultado = compilar(self.editor.toPlainText())
+        try:
+            rutas = escribir_salidas(resultado, Path(carpeta), Path(archivo).stem, archivo)
+        except OSError as e:
+            QMessageBox.warning(self, "Generar archivos", f"No se pudieron escribir los archivos:\n{e}")
+            return
+        lista = "\n".join(f"  - {r.name}" for r in rutas)
+        n, avisos = len(resultado.errores), len(resultado.advertencias)
+        if resultado.exito:
+            texto = (f"Compilación exitosa ({avisos} advertencia{'s' if avisos != 1 else ''}).\n\n"
+                     f"Archivos generados en {carpeta}:\n{lista}")
+        else:
+            texto = (f"Compilación fallida: {n} error{'es' if n != 1 else ''}. "
+                     f"No se generó código, solo el reporte:\n{lista}")
+        QMessageBox.information(self, "Generar archivos", texto)
+        self.lbl_estado.setText(f"Archivos generados en {carpeta}")
 
     # --------------------------------------------------------------- ayuda
     def mostrar_gramatica(self):

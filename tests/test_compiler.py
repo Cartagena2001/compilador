@@ -192,7 +192,8 @@ def _mensajes(r, fase):
 def test_errores_lexicos():
     r = compilar((EJEMPLOS / "errores_lexicos.txt").read_text())
     assert not r.exito
-    assert [f.estado for f in r.fases] == ["error", "omitida", "omitida", "omitida"]
+    # El análisis continúa, pero los errores derivados de los léxicos no se repiten
+    assert [f.estado for f in r.fases] == ["error", "ok", "ok", "omitida"]
     lineas = [l for l, _ in _mensajes(r, "LÉXICO")]
     assert lineas == [3, 4, 5, 5, 6]
 
@@ -322,7 +323,11 @@ def test_aviso_variable_de_control_reasignada():
 def test_cli_genera_codigo_y_reporte(tmp_path, capsys):
     assert cli([str(EJEMPLOS / "programa_d.txt"), "-o", str(tmp_path)]) == 0
     reporte = (tmp_path / "programa_d_errores.txt").read_text(encoding="utf-8")
-    assert reporte.startswith("Sin errores\n") and "se renombra a 'max_'" in reporte
+    assert "Archivo: programa_d.txt" in reporte
+    assert "RESULTADO: COMPILACIÓN EXITOSA" in reporte
+    assert "Total: 0 errores, 1 advertencia" in reporte
+    assert "Código generado (Python y JavaScript)" in reporte
+    assert "se renombra a 'max_'" in reporte
     python = (tmp_path / "programa_d_python.txt").read_text(encoding="utf-8")
     assert _correr_python(python, ["1", "7"]).splitlines()[-1] == "El número mayor es: 7"
     javascript = (tmp_path / "programa_d_javascript.txt").read_text(encoding="utf-8")
@@ -336,6 +341,9 @@ def test_cli_con_errores_no_genera_codigo(tmp_path, capsys):
     (tmp_path / "malo_python.txt").write_text("codigo anterior", encoding="utf-8")
     assert cli([str(entrada)]) == 1
     reporte = (tmp_path / "malo_errores.txt").read_text(encoding="utf-8")
+    assert "RESULTADO: COMPILACIÓN FALLIDA" in reporte
+    assert "Total: 1 error, 0 advertencias" in reporte
+    assert "No se generó: hay errores" in reporte
     assert "Error sintáctico en línea 2, columna 1" in reporte
     assert not (tmp_path / "malo_python.txt").exists()
     assert not (tmp_path / "malo_javascript.txt").exists()
@@ -354,6 +362,39 @@ def test_cli_admite_archivos_con_bom_y_ansi(tmp_path, capsys):
 def test_cli_entrada_inexistente(tmp_path, capsys):
     assert cli([str(tmp_path / "no_existe.txt")]) == 2
     assert "No se pudo leer" in capsys.readouterr().err
+
+
+def test_reporta_errores_de_todas_las_fases_juntos():
+    codigo = """Inicio
+    Leer edad
+    Escribir "Hola
+    total = edad * 2 @
+    Para i = 1 Hasta 3
+        Escribir i
+    FinPara
+    resultado = Calcular(total)
+    Escribir resultado, " ", x
+Fin"""
+    r = compilar(codigo)
+    assert [f.estado for f in r.fases] == ["error", "error", "error", "omitida"]
+    assert [(e.fase, e.linea) for e in r.errores] == [
+        ("LÉXICO", 3), ("LÉXICO", 4), ("SINTÁCTICO", 5), ("SEMÁNTICO", 8), ("SEMÁNTICO", 9),
+    ]
+
+
+def test_no_reporta_en_cascada_lo_que_descarta_un_error():
+    # 'x' se asigna en una línea con error sintáctico: usarla después no es otro error
+    r = compilar("Inicio\nx = (1 + 2\nEscribir x\nPara i = 1 Hasta\nEscribir i\nFinPara\nFin")
+    assert [(e.fase, e.linea) for e in r.errores] == [("SINTÁCTICO", 2), ("SINTÁCTICO", 4)]
+    # Una línea con error léxico no repite errores sintácticos ni semánticos
+    r = compilar("Inicio\nx = 3.4.5 @ 2\ny = 2abc\nFin")
+    assert {e.fase for e in r.errores} == {"LÉXICO"}
+
+
+def test_errores_sintacticos_no_impiden_el_semantico():
+    r = compilar("Inicio\nescribir 1\nEscribir z\nFin")
+    assert [(e.fase, e.linea) for e in r.errores] == [("SINTÁCTICO", 2), ("SEMÁNTICO", 3)]
+    assert r.python == "" and r.fases[3].estado == "omitida"
 
 
 def test_variables_reasignadas_y_en_bloques():

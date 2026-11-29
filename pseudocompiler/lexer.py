@@ -1,8 +1,12 @@
-"""nálisis léxico.
+"""Análisis léxico.
 
 Recorre el código fuente carácter por carácter y lo divide en tokens:
 palabras reservadas, identificadores, números, cadenas, operadores y
 símbolos. Los comentarios (`//` hasta el fin de línea) se descartan.
+
+Recuperación de errores: un identificador, número o cadena mal formado se
+reporta y aun así se entrega como token de su tipo, para que las fases
+siguientes puedan seguir analizando el resto del programa.
 """
 
 from dataclasses import dataclass
@@ -191,6 +195,7 @@ class Lexer:
                 f"identificador '{lexema}' inválido: debe comenzar con una letra",
                 linea, col,
             )
+            self._agregar("ID", lexema, linea, col)
             return
         if invalido:
             self._error(
@@ -198,6 +203,7 @@ class Lexer:
                 "(solo letras sin tilde, dígitos y '_')",
                 linea, invalido[1],
             )
+            self._agregar("ID", lexema, linea, col)
             return
         tipo = PALABRAS_RESERVADAS.get(lexema, "ID")
         self._agregar(tipo, lexema, linea, col)
@@ -214,6 +220,7 @@ class Lexer:
                     f"número mal formado '{lexema}': se esperaba un dígito después del punto",
                     linea, col,
                 )
+                self._agregar("NUMERO", lexema, linea, col)
                 return
             self._avanzar()
             while _es_digito(self._actual()):
@@ -223,6 +230,7 @@ class Lexer:
                     self._avanzar()
                 lexema = self.codigo[inicio:self.pos]
                 self._error(f"número mal formado '{lexema}': tiene más de un punto decimal", linea, col)
+                self._agregar("NUMERO", lexema, linea, col)
                 return
         # Un número junto a letras no es válido
         if _es_letra(self._actual()) or self._actual() == "_":
@@ -233,6 +241,7 @@ class Lexer:
                 f"'{lexema}' no es válido: un identificador no puede comenzar con un dígito",
                 linea, col,
             )
+            self._agregar("ID", lexema, linea, col)
             return
         self._agregar("NUMERO", self.codigo[inicio:self.pos], linea, col)
 
@@ -243,6 +252,7 @@ class Lexer:
             self._avanzar()
         if self._actual() != '"':
             self._error("cadena de texto sin cerrar: falta la comilla doble final (\")", linea, col)
+            self._agregar("CADENA", self.codigo[inicio:self.pos], linea, col)
             return
         texto = self.codigo[inicio:self.pos]
         self._avanzar()  # comilla de cierre

@@ -8,7 +8,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from .compiler import compilar
+from .compiler import compilar, escribir_salidas
 
 
 def _leer_fuente(ruta: Path) -> str:
@@ -17,12 +17,6 @@ def _leer_fuente(ruta: Path) -> str:
         return datos.decode("utf-8-sig")
     except UnicodeDecodeError:  # archivos guardados como "ANSI" en Windows
         return datos.decode("cp1252", "replace")
-
-
-def _reporte(resultado) -> str:
-    lineas = [str(e) for e in resultado.errores] or ["Sin errores"]
-    lineas += [str(a) for a in resultado.advertencias]
-    return "\n".join(lineas) + "\n"
 
 
 def main(argv=None) -> int:
@@ -40,29 +34,15 @@ def main(argv=None) -> int:
         return 2
 
     carpeta = opciones.salida or opciones.entrada.parent
-    carpeta.mkdir(parents=True, exist_ok=True)
-    nombre = opciones.entrada.stem
-    archivo_errores = carpeta / f"{nombre}_errores.txt"
-    archivo_python = carpeta / f"{nombre}_python.txt"
-    archivo_js = carpeta / f"{nombre}_javascript.txt"
-
     resultado = compilar(fuente)
-    archivo_errores.write_text(_reporte(resultado), encoding="utf-8")
-    print(f"Reporte de errores: {archivo_errores}")
-
+    rutas = escribir_salidas(resultado, carpeta, opciones.entrada.stem, opciones.entrada.name)
+    print(f"Reporte de errores: {rutas[0]}")
     if not resultado.exito:
-        # No se conserva código traducido de una compilación anterior
-        archivo_python.unlink(missing_ok=True)
-        archivo_js.unlink(missing_ok=True)
         print(f"{len(resultado.errores)} error(es): no se generó código.")
         return 1
-
-    archivo_python.write_text(resultado.python, encoding="utf-8")
-    archivo_js.write_text(resultado.javascript, encoding="utf-8")
-    print(f"Código Python: {archivo_python}")
-    print(f"Código JavaScript: {archivo_js}")
+    print(f"Código Python: {rutas[1]}")
+    print(f"Código JavaScript: {rutas[2]}")
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

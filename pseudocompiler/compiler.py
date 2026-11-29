@@ -1,7 +1,14 @@
 """Orquestador del compilador: ejecuta las fases en orden y guarda el
-resultado de cada una para mostrar el proceso en la interfaz."""
+resultado de cada una para mostrar el proceso en la interfaz.
+
+Las tres fases de análisis se ejecutan siempre, para reportar en una sola
+compilación los errores de todas ellas. El código solo se genera si no hubo
+ningún error.
+"""
 
 from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
 
 from . import ast_nodes, codegen, lexer, parser, semantic
 from .errors import LEXICO, SEMANTICO, SINTACTICO, ErrorManager
@@ -63,40 +70,81 @@ def compilar(codigo: str) -> ResultadoCompilacion:
         f.resumen = resumen
         return f.estado == "ok"
 
-    def omitir_desde(clave):
-        activo = False
-        for c, _, _ in FASES:
-            activo = activo or c == clave
-            if activo:
-                fases[c].estado = "omitida"
-
     # 1. Léxico
     res.tokens = lexer.tokenizar(codigo, gestor)
-    n = len(res.tokens) - 1
-    if not cerrar("lexico", LEXICO, f"{n} tokens reconocidos"):
-        omitir_desde("sintactico")
-        return res
+    cerrar("lexico", LEXICO, f"{len(res.tokens) - 1} tokens reconocidos")
 
     # 2. Sintáctico
     res.ast = parser.analizar(res.tokens, gestor)
-    if not cerrar("sintactico", SINTACTICO, f"{len(res.ast.instrucciones)} instrucciones de primer nivel"):
-        omitir_desde("semantico")
-        return res
-    res.arbol = ast_nodes.arbol_texto(res.ast)
+    if cerrar("sintactico", SINTACTICO, f"{len(res.ast.instrucciones)} instrucciones de primer nivel"):
+        res.arbol = ast_nodes.arbol_texto(res.ast)
 
-    # 3. Semántico
+    # 3. Semántico (si hubo errores sintácticos, sobre el árbol parcial)
     res.tabla = semantic.analizar(res.ast, gestor)
-    if not cerrar("semantico", SEMANTICO, f"{len(res.tabla)} símbolos en la tabla"):
-        omitir_desde("sintesis")
-        return res
+    cerrar("semantico", SEMANTICO, f"{len(res.tabla)} símbolos en la tabla")
 
     # 4. Síntesis
+    f = fases["sintesis"]
+    if gestor.hay_errores:
+        f.estado = "omitida"
+        return res
     res.python, res.mapa_py = codegen.generar_python(res.ast, res.tabla)
     res.javascript, res.mapa_js = codegen.generar_js(res.ast, res.tabla)
-    f = fases["sintesis"]
     f.estado = "ok"
     f.resumen = (
         f"Python: {res.python.count(chr(10))} líneas · "
         f"JavaScript: {res.javascript.count(chr(10))} líneas"
     )
     return res
+
+
+def _plural(n, palabra):
+    return f"{n} {palabra}{'' if n == 1 else ('es' if palabra.endswith('r') else 's')}"
+
+
+def reporte_errores(res: ResultadoCompilacion, archivo: str = "") -> str:
+    """Reporte de texto con el resultado, el resumen por fase y el detalle."""
+    exito = res.exito
+    lineas = [
+        "REPORTE DE COMPILACIÓN - PseudoCompilador 95",
+        f"Archivo: {archivo or '(sin nombre)'}",
+        f"Fecha:   {datetime.now():%Y-%m-%d %H:%M}",
+        "",
+        f"RESULTADO: {'COMPILACIÓN EXITOSA' if exito else 'COMPILACIÓN FALLIDA'}",
+        f"Total: {_plural(len(res.errores), 'error')}, {_plural(len(res.advertencias), 'advertencia')}",
+        "",
+        f"{'Fase':<24}{'Errores':>9}{'Advertencias':>14}   Estado",
+    ]
+    for f in res.fases:
+        if f.clave == "sintesis":
+            estado = "Código generado (Python y JavaScript)" if f.estado == "ok" else "No se generó: hay errores"
+            lineas.append(f"{f.titulo.capitalize():<24}{'-':>9}{'-':>14}   {estado}")
+        else:
+            estado = "Correcto" if f.estado == "ok" else "Con errores"
+            lineas.append(f"{f.titulo.capitalize():<24}{len(f.errores):>9}{len(f.advertencias):>14}   {estado}")
+
+    for titulo, lista in (("ERRORES", res.errores), ("ADVERTENCIAS", res.advertencias)):
+        lineas += ["", titulo]
+        if not lista:
+            lineas.append("  (ninguno)" if titulo == "ERRORES" else "  (ninguna)")
+        orden = sorted(lista, key=lambda e: (e.linea, e.columna))
+        lineas += [f"  {i}. {e}" for i, e in enumerate(orden, 1)]
+    return "\n".join(lineas) + "\n"
+
+
+def escribir_salidas(res: ResultadoCompilacion, carpeta: Path, nombre: str, archivo: str = "") -> list[Path]:
+    """Escribe `<nombre>_errores.txt` y, si no hubo errores, el código traducido
+    en `<nombre>_python.txt` y `<nombre>_javascript.txt`. Devuelve las rutas escritas."""
+    carpeta.mkdir(parents=True, exist_ok=True)
+    errores = carpeta / f"{nombre}_errores.txt"
+    python = carpeta / f"{nombre}_python.txt"
+    javascript = carpeta / f"{nombre}_javascript.txt"
+    errores.write_text(reporte_errores(res, archivo), encoding="utf-8")
+    if not res.exito:
+        # No se conserva código traducido de una compilación anterior
+        python.unlink(missing_ok=True)
+        javascript.unlink(missing_ok=True)
+        return [errores]
+    python.write_text(res.python, encoding="utf-8")
+    javascript.write_text(res.javascript, encoding="utf-8")
+    return [errores, python, javascript]

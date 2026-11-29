@@ -23,6 +23,10 @@ Verifica el significado del programa sobre el AST:
 
 Además construye la tabla de símbolos, con el ámbito, la categoría y el tipo de
 cada identificador.
+
+También se ejecuta cuando hay errores sintácticos, sobre el árbol parcial: se
+omiten las partes incompletas y no se reportan como no definidos los nombres de
+las instrucciones que el parser descartó.
 """
 
 import keyword
@@ -136,6 +140,7 @@ class AnalizadorSemantico:
         self.errores = errores
         self.tabla = TablaSimbolos()
         self.ambito = GLOBAL
+        self.descartados: set[str] = set()
 
     def _error(self, msg, linea, col=0):
         self.errores.error(SEMANTICO, msg, linea, col)
@@ -148,6 +153,7 @@ class AnalizadorSemantico:
 
     # -- punto de entrada -------------------------------------------------
     def analizar(self, prog: ast.Programa) -> TablaSimbolos:
+        self.descartados = prog.nombres_descartados
         self._registrar(prog.instrucciones, profundidad=0)
         self._verificar_choques()
         self._resolver_nombres()
@@ -157,7 +163,7 @@ class AnalizadorSemantico:
 
     def _avisar_sin_uso(self):
         for s in self.tabla:
-            if s.usos or s.solo_control:
+            if s.usos or s.solo_control or s.nombre in self.descartados:
                 continue
             if s.categoria == FUNCION:
                 self._aviso(f"la función '{s.nombre}' se declara pero nunca se llama", s.linea_definicion)
@@ -180,7 +186,7 @@ class AnalizadorSemantico:
                     self._registrar(ins.entonces, profundidad + 1)
                     self._registrar(ins.sino or [], profundidad + 1)
                 case ast.Para(variable=v):
-                    s = self._definir(v.nombre, ins.linea, v.columna, "Para", profundidad)
+                    s = v and self._definir(v.nombre, ins.linea, v.columna, "Para", profundidad)
                     if s is not None:
                         s.asignaciones_para += 1
                     self._registrar(ins.cuerpo, profundidad + 1)
@@ -204,6 +210,8 @@ class AnalizadorSemantico:
         return s
 
     def _registrar_funcion(self, fn: ast.Funcion):
+        if fn.nombre is None:
+            return  # encabezado con errores sintácticos
         previo = self.tabla.simbolos.get((GLOBAL, fn.nombre))
         if previo is not None:
             que = "función" if previo.categoria == FUNCION else "variable"
@@ -360,6 +368,9 @@ class AnalizadorSemantico:
 
     def _para(self, ins: ast.Para, definidas, constantes):
         v = ins.variable
+        if v is None:  # encabezado con errores sintácticos
+            self._flujo(ins.cuerpo, set(definidas), dict(constantes))
+            return
         self._exigir_numero(ins.inicio, "el valor inicial de 'Para'", definidas, constantes)
         self._exigir_numero(ins.fin, "el límite de 'Para'", definidas, constantes)
         s = self._buscar(v.nombre)
@@ -410,6 +421,8 @@ class AnalizadorSemantico:
 
     def _retornar(self, ins: ast.Retornar, definidas):
         v = ins.variable
+        if v is None:
+            return
         self._expr(v, definidas, {})
         retorno = next((s for s in self.tabla.de_ambito(self.ambito) if s.categoria == RETORNO), None)
         if retorno is not None and v.nombre != retorno.nombre:
@@ -453,7 +466,10 @@ class AnalizadorSemantico:
         """Valida una expresión y devuelve su valor si es constante."""
         match e:
             case ast.Numero(valor=v):
-                return float(v)
+                try:
+                    return float(v)
+                except ValueError:  # número mal formado, ya reportado por el léxico
+                    return DESCONOCIDO
             case ast.Variable(nombre=n):
                 self._uso(e, definidas)
                 return constantes.get(n, DESCONOCIDO)
@@ -517,6 +533,8 @@ class AnalizadorSemantico:
     def _uso(self, v: ast.Variable, definidas):
         s = self._buscar(v.nombre)
         if s is None:
+            if v.nombre in self.descartados:
+                return
             if self.ambito != GLOBAL and self.tabla.simbolos.get((GLOBAL, v.nombre)) is not None:
                 self._error(
                     f"la variable global '{v.nombre}' no es visible dentro de la función "
@@ -538,7 +556,7 @@ class AnalizadorSemantico:
         self._verificar_definida(s, v, definidas)
 
     def _verificar_definida(self, s: Simbolo, nodo, definidas):
-        if s.nombre in definidas:
+        if s.nombre in definidas or s.nombre in self.descartados:
             return
         columna = nodo.columna
         if s.linea_definicion > nodo.linea or (s.linea_definicion == nodo.linea and not s.en_bloque):
@@ -563,6 +581,8 @@ class AnalizadorSemantico:
         indice = self._exigir_numero(e.indice, f"el índice de '{e.nombre}'", definidas, constantes)
         s = self._buscar(e.nombre)
         if s is None:
+            if e.nombre in self.descartados:
+                return None
             self._error(
                 f"el arreglo '{e.nombre}' no está declarado: use 'Dimension {e.nombre}[tamaño]' antes de usarlo",
                 e.linea, e.columna,
@@ -574,6 +594,8 @@ class AnalizadorSemantico:
             self._error(f"'{e.nombre}' no es un arreglo ({que}): no se le puede aplicar un índice", e.linea, e.columna)
             return None
         if e.nombre not in definidas:
+            if e.nombre in self.descartados:
+                return None
             if s.linea_definicion >= e.linea:
                 self._error(
                     f"el arreglo '{e.nombre}' se usa antes de su 'Dimension' (línea {s.linea_definicion})",
@@ -610,7 +632,8 @@ class AnalizadorSemantico:
             self._expr(arg, definidas, constantes)
         f = self._buscar(e.nombre)
         if f is None:
-            self._error(f"la función '{e.nombre}' no está declarada", e.linea, e.columna)
+            if e.nombre not in self.descartados:
+                self._error(f"la función '{e.nombre}' no está declarada", e.linea, e.columna)
             return
         if f.categoria != FUNCION:
             self._error(f"'{e.nombre}' no es una función: no se puede llamar", e.linea, e.columna)
