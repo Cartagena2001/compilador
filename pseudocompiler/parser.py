@@ -69,6 +69,7 @@ class Parser:
         self.errores = errores
         self.pos = 0
         self.abiertos: list[str] = []   # bloques abiertos, del más externo al más interno
+        self.descartados: set[str] = set()
 
     # -- utilidades -------------------------------------------------------
     @property
@@ -191,6 +192,11 @@ class Parser:
                 if self.pos == inicio:
                     self._avanzar()
                 self._sincronizar(linea)
+                self._descartar(inicio)
+
+    def _descartar(self, desde: int):
+        """Recuerda los identificadores de los tokens descartados por un error."""
+        self.descartados.update(t.lexema for t in self.tokens[desde:self.pos] if t.tipo == "ID")
 
     def _sin_cerrar(self, abierto_en: Token):
         self.errores.error(
@@ -212,12 +218,14 @@ class Parser:
     def _encabezado(self, regla, kw: Token):
         """Analiza el encabezado de un bloque. Si falla, salta el resto de esa
         línea para seguir analizando el bloque sin errores en cascada."""
+        inicio = self.pos
         try:
             return regla()
         except ParseError:
             while not self._es("EOF") and self.actual.linea == kw.linea:
                 if self._avanzar().tipo in ("ENTONCES", "HACER"):
                     break
+            self._descartar(inicio)
             return None
 
     def instruccion(self):
@@ -426,8 +434,10 @@ class Parser:
                 f"se esperaba 'FinFuncion' después de 'Retornar', pero se encontró {_describir(sobrante)}",
                 sobrante.linea, sobrante.columna,
             )
+            inicio = self.pos
             while not self._es("FINFUNCION", "FIN", "EOF"):
                 self._avanzar()
+            self._descartar(inicio)
             if not self._es("FINFUNCION"):
                 self._sin_cerrar(kw)
         self._avanzar()
@@ -587,4 +597,7 @@ class Parser:
 
 
 def analizar(tokens: list[Token], errores: ErrorManager) -> ast.Programa:
-    return Parser(tokens, errores).programa()
+    parser = Parser(tokens, errores)
+    prog = parser.programa()
+    prog.nombres_descartados = parser.descartados
+    return prog

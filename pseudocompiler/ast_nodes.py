@@ -141,6 +141,9 @@ class Funcion(Nodo):
 @dataclass
 class Programa(Nodo):
     instrucciones: list = field(default_factory=list)
+    # Identificadores de instrucciones descartadas por errores sintácticos: el
+    # análisis semántico no los reporta como no definidos (serían errores en cascada).
+    nombres_descartados: set = field(default_factory=set)
 
 
 def recorrer(nodo):
@@ -186,12 +189,19 @@ class _Grupo:
         self.hijos = hijos
 
 
+def _nombre(v) -> str:
+    """Nombre de una variable que puede faltar si su instrucción tenía errores."""
+    return v.nombre if v is not None else "?"
+
+
 def _destino(d) -> str:
     return f"{d.nombre}[ ]" if isinstance(d, Indice) else d.nombre
 
 
 def _etiqueta(n) -> str:
     match n:
+        case None:
+            return "(incompleto)"
         case _Grupo():
             return n.nombre
         case Programa():
@@ -205,16 +215,16 @@ def _etiqueta(n) -> str:
         case Si():
             return f"Si{'-Sino' if n.sino is not None else ''}  (línea {n.linea})"
         case Para():
-            return f"Para {n.variable.nombre}  (línea {n.linea})"
+            return f"Para {_nombre(n.variable)}  (línea {n.linea})"
         case Mientras():
             return f"Mientras  (línea {n.linea})"
         case Dimension():
             return f"Dimension {n.nombre}  (línea {n.linea})"
         case Funcion():
             params = ", ".join(p.nombre for p in n.parametros)
-            return f"Función {n.retorno.nombre} = {n.nombre}({params})  (línea {n.linea})"
+            return f"Función {_nombre(n.retorno)} = {n.nombre or '?'}({params})  (línea {n.linea})"
         case Retornar():
-            return f"Retornar {n.variable.nombre}  (línea {n.linea})"
+            return f"Retornar {_nombre(n.variable)}  (línea {n.linea})"
         case Logica():
             return n.op
         case NoLogico():
